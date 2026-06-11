@@ -1,0 +1,133 @@
+version: "3.9"
+
+networks:
+  cms_net:
+    driver: bridge
+
+volumes:
+  db_data:
+    driver: local
+  docuseal_data:
+    driver: local
+  contract_pdfs:
+    driver: local
+
+services:
+
+  # ── Next.js Web Application ──────────────────
+  web-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: cms_web
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public
+      NEXTAUTH_URL: ${NEXTAUTH_URL}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      AZURE_AD_CLIENT_ID: ${AZURE_AD_CLIENT_ID}
+      AZURE_AD_CLIENT_SECRET: ${AZURE_AD_CLIENT_SECRET}
+      AZURE_AD_TENANT_ID: ${AZURE_AD_TENANT_ID}
+      AD_GROUP_ADMIN: ${AD_GROUP_ADMIN}
+      AD_GROUP_LEGAL: ${AD_GROUP_LEGAL}
+      AD_GROUP_APPROVERS: ${AD_GROUP_APPROVERS}
+      AD_GROUP_CONTRIBUTORS: ${AD_GROUP_CONTRIBUTORS}
+      DOCUSEAL_BASE_URL: http://docuseal:3000
+      DOCUSEAL_API_TOKEN: ${DOCUSEAL_API_TOKEN}
+      DOCUSEAL_APP_URL: ${DOCUSEAL_APP_URL}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      DEFAULT_ORG_ID: ${DEFAULT_ORG_ID}
+      UPLOAD_DIR: /app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      docuseal:
+        condition: service_started
+    networks:
+      - cms_net
+    volumes:
+      - contract_pdfs:/app/uploads
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # ── PostgreSQL Database ──────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: cms_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./infra/init-db.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cms_net
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  # ── DocuSeal E-Signature Engine ──────────────
+  docuseal:
+    image: docuseal/docuseal:latest
+    container_name: cms_docuseal
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${DOCUSEAL_DB}
+      SECRET_KEY_BASE: ${DOCUSEAL_SECRET_KEY_BASE}
+      APP_URL: ${DOCUSEAL_APP_URL}
+      FORCE_SSL: "false"
+    volumes:
+      - docuseal_data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - cms_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"

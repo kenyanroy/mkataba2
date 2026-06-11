@@ -1,0 +1,306 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────
+
+enum ContractStatus {
+  DRAFT
+  IN_REVIEW
+  PENDING_APPROVAL
+  PENDING_SIGNATURE
+  EXECUTED
+  EXPIRED
+  TERMINATED
+  ARCHIVED
+}
+
+enum ApprovalStepStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SKIPPED
+}
+
+enum ApprovalWorkflowType {
+  SEQUENTIAL
+  PARALLEL
+}
+
+enum AuditAction {
+  CONTRACT_CREATED
+  CONTRACT_VIEWED
+  CONTRACT_EDITED
+  CONTRACT_SUBMITTED_FOR_REVIEW
+  CONTRACT_APPROVED
+  CONTRACT_REJECTED
+  CONTRACT_SENT_FOR_SIGNATURE
+  CONTRACT_EXECUTED
+  CONTRACT_TERMINATED
+  CONTRACT_ARCHIVED
+  CONTRACT_DOWNLOADED
+  TEMPLATE_CREATED
+  TEMPLATE_UPDATED
+  TEMPLATE_DELETED
+  USER_LOGIN
+  USER_LOGOUT
+  ATTACHMENT_UPLOADED
+  ATTACHMENT_DELETED
+}
+
+enum UserRole {
+  VIEWER
+  CONTRIBUTOR
+  APPROVER
+  LEGAL
+  ADMIN
+}
+
+// ─────────────────────────────────────────────
+// ORGANIZATION  (Multi-Tenancy root)
+// ─────────────────────────────────────────────
+
+model Organization {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String
+  slug        String   @unique
+  azureTenant String?
+  logoUrl     String?
+  settings    Json?    // org-level feature flags / branding
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users     User[]
+  contracts Contract[]
+  templates Template[]
+
+  @@map("organizations")
+}
+
+// ─────────────────────────────────────────────
+// USER
+// ─────────────────────────────────────────────
+
+model User {
+  id          String    @id @default(uuid()) @db.Uuid
+  azureOid    String    @unique
+  email       String    @unique
+  displayName String
+  department  String?
+  jobTitle    String?
+  avatarUrl   String?
+  role        UserRole  @default(VIEWER)
+  isActive    Boolean   @default(true)
+  lastLoginAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  createdContracts Contract[]    @relation("ContractCreator")
+  ownedContracts   Contract[]    @relation("ContractOwner")
+  approvalSteps    ApprovalStep[]
+  auditLogs        AuditLog[]
+
+  @@index([azureOid])
+  @@index([organizationId])
+  @@map("users")
+}
+
+// ─────────────────────────────────────────────
+// TEMPLATE
+// ─────────────────────────────────────────────
+
+model Template {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String
+  description String?
+  content     String   // HTML/Markdown with {{variable}} placeholders
+  variables   Json     // { "party_name": { type: "string", label: "Party Name", required: true } }
+  isActive    Boolean  @default(true)
+  version     Int      @default(1)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  contracts Contract[]
+
+  @@index([organizationId])
+  @@map("templates")
+}
+
+// ─────────────────────────────────────────────
+// CONTRACT
+// ─────────────────────────────────────────────
+
+model Contract {
+  id             String         @id @default(uuid()) @db.Uuid
+  title          String
+  description    String?
+  status         ContractStatus @default(DRAFT)
+  content        String         // rendered HTML after variable substitution
+  variables      Json?          // resolved variable key-value pairs
+  version        Int            @default(1)
+  totalValue     Decimal?       @db.Decimal(15, 2)
+  currency       String?        @default("USD")
+  effectiveDate  DateTime?
+  expirationDate DateTime?
+  parties        Json           // [{ name, email, role, signed: bool }]
+
+  // DocuSeal integration fields
+  docusealSubmissionId String? @unique
+  docusealTemplateId   String?
+  docusealSigningUrl   String?
+  signedPdfPath        String? // encrypted path on the mounted Docker volume
+
+  organizationId String       @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  creatorId String @db.Uuid
+  creator   User   @relation("ContractCreator", fields: [creatorId], references: [id])
+
+  ownerId String @db.Uuid
+  owner   User   @relation("ContractOwner", fields: [ownerId], references: [id])
+
+  templateId String?   @db.Uuid
+  template   Template? @relation(fields: [templateId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  versions         ContractVersion[]
+  attachments      Attachment[]
+  approvalWorkflow ApprovalWorkflow?
+  auditLogs        AuditLog[]
+
+  @@index([organizationId])
+  @@index([status])
+  @@index([expirationDate])
+  @@index([docusealSubmissionId])
+  @@index([creatorId])
+  @@index([ownerId])
+  @@map("contracts")
+}
+
+// ─────────────────────────────────────────────
+// CONTRACT VERSION  (Immutable History)
+// ─────────────────────────────────────────────
+
+model ContractVersion {
+  id         String   @id @default(uuid()) @db.Uuid
+  version    Int
+  content    String
+  variables  Json?
+  changedBy  String   @db.Uuid
+  changeNote String?
+  snapshot   Json     // full contract state snapshot at save time
+  createdAt  DateTime @default(now())
+
+  contractId String   @db.Uuid
+  contract   Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  @@unique([contractId, version])
+  @@index([contractId])
+  @@map("contract_versions")
+}
+
+// ─────────────────────────────────────────────
+// APPROVAL WORKFLOW
+// ─────────────────────────────────────────────
+
+model ApprovalWorkflow {
+  id          String               @id @default(uuid()) @db.Uuid
+  type        ApprovalWorkflowType @default(SEQUENTIAL)
+  currentStep Int                  @default(0)
+  completedAt DateTime?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  contractId String   @unique @db.Uuid
+  contract   Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  steps ApprovalStep[]
+
+  @@map("approval_workflows")
+}
+
+model ApprovalStep {
+  id         String             @id @default(uuid()) @db.Uuid
+  stepOrder  Int
+  label      String             // "Department Manager", "Legal Review", etc.
+  status     ApprovalStepStatus @default(PENDING)
+  notes      String?
+  decidedAt  DateTime?
+  emailToken String?            @unique // single-use token for email quick-approve links
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+
+  workflowId String           @db.Uuid
+  workflow   ApprovalWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  approverId String @db.Uuid
+  approver   User   @relation(fields: [approverId], references: [id])
+
+  @@index([workflowId])
+  @@index([approverId])
+  @@index([emailToken])
+  @@map("approval_steps")
+}
+
+// ─────────────────────────────────────────────
+// ATTACHMENT
+// ─────────────────────────────────────────────
+
+model Attachment {
+  id           String   @id @default(uuid()) @db.Uuid
+  filename     String
+  mimeType     String
+  sizeBytes    Int
+  storagePath  String   // encrypted file path on the Docker volume
+  isEncrypted  Boolean  @default(true)
+  uploadedById String   @db.Uuid
+  createdAt    DateTime @default(now())
+
+  contractId String   @db.Uuid
+  contract   Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  @@index([contractId])
+  @@map("attachments")
+}
+
+// ─────────────────────────────────────────────
+// AUDIT LOG  (Immutable — no updates allowed)
+// ─────────────────────────────────────────────
+
+model AuditLog {
+  id         String      @id @default(uuid()) @db.Uuid
+  action     AuditAction
+  entityType String      // "Contract" | "Template" | "User"
+  entityId   String
+  meta       Json?       // additional context: field diffs, signing URLs, etc.
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime    @default(now())
+
+  userId String? @db.Uuid
+  user   User?   @relation(fields: [userId], references: [id])
+
+  contractId String?   @db.Uuid
+  contract   Contract? @relation(fields: [contractId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([userId])
+  @@index([contractId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}

@@ -1,0 +1,46 @@
+# Caddy reverse proxy configuration
+# Place this on the Droplet host at /etc/caddy/Caddyfile
+# Caddy auto-provisions Let's Encrypt TLS certificates.
+
+cms.yourdomain.com {
+  reverse_proxy localhost:3000
+
+  encode gzip zstd
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+    X-Frame-Options "SAMEORIGIN"
+    X-Content-Type-Options "nosniff"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    -Server
+  }
+
+  log {
+    output file /var/log/caddy/cms-access.log {
+      roll_size 50mb
+      roll_keep 5
+    }
+    format json
+  }
+}
+
+sign.yourdomain.com {
+  reverse_proxy localhost:3001
+
+  encode gzip
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    -Server
+  }
+
+  log {
+    output file /var/log/caddy/docuseal-access.log {
+      roll_size 20mb
+      roll_keep 3
+    }
+    format json
+  }
+}
